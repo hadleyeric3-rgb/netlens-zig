@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>netlens</title>
+<style>
+:root{--bg:#fff;--fg:#1c1c1e;--mut:#6b6b70;--card:#f4f4f6;--bd:#d8d8de;--acc:#2563eb;--bad:#c62828}
+@media(prefers-color-scheme:dark){:root{--bg:#141416;--fg:#e8e8ea;--mut:#9a9aa2;--card:#1e1e22;--bd:#34343a;--acc:#6ea0ff;--bad:#ff7a70}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{padding:10px 14px;border-bottom:1px solid var(--bd);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+h1{font-size:16px;margin:0 8px 0 0}main{padding:12px 14px;max-width:1100px;margin:auto}
+input,button{font:inherit;padding:5px 9px;border:1px solid var(--bd);border-radius:6px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+.tabs button{border-radius:6px 6px 0 0}.tabs button.on{background:var(--acc);color:#fff}
+details{border:1px solid var(--bd);border-radius:8px;margin:8px 0;background:var(--card)}
+summary{padding:7px 10px;cursor:pointer;font-weight:600}details details{margin:6px 10px;background:var(--bg)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:4px 10px;border-top:1px solid var(--bd);font-size:13px}
+.mut{color:var(--mut)}.bad{color:var(--bad)}.mono{font-family:ui-monospace,monospace}
+pre{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:10px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-all}
+.grow{flex:1}#err{color:var(--bad)}
+</style></head><body>
+<header>
+ <h1>netlens</h1><span id="st" class="mut"></span><span id="err"></span><span class="grow"></span>
+ <input id="iface" placeholder="iface (optional)" size="12">
+ <button class="p" onclick="cap('start')">Capture</button><button onclick="cap('stop')">Stop</button>
+ <input id="pcap" placeholder="/path/file.pcap" size="18"><button onclick="act('load',{path:v('pcap')})">Load</button>
+ <input id="klog" placeholder="/path/keys.log" size="16"><button onclick="act('keylog',{path:v('klog')})">Key log</button>
+ <button onclick="act('clear')">Clear</button>
+</header>
+<main>
+ <div class="tabs"><button id="t1" class="on" onclick="tab(1)">Flows</button><button id="t2" onclick="tab(2)">Tools</button></div>
+ <section id="p1"><label class="mut"><input type="checkbox" id="onlysus" onchange="draw()"> suspicious only</label><div id="flows"></div></section>
+ <section id="p2" hidden>
+  <p class="mut">Active scans send traffic to the target. Only scan systems you own or have written permission to test.</p>
+  <input id="tg" placeholder="domain or IP" size="26"> <input id="ports" placeholder="ports 1-1024,3389 (default: common)" size="30">
+  <label><input type="checkbox" id="perm"> I have permission to scan this target</label><p>
+  <button class="p" onclick="tool('lookup')">DNS / rDNS / ASN</button>
+  <button onclick="tool('whois')">WHOIS</button><button onclick="tool('trace')">Traceroute (root)</button>
+  <button onclick="tool('scan')">Port scan</button></p>
+ </section>
+ <pre id="out" hidden></pre>
+</main>
+<script>
+const T=new URLSearchParams(location.search).get('t')||'';
+const v=id=>document.getElementById(id).value;
+const open=new Set();let data=[],sig='';
+function h(tag,props,...kids){const e=document.createElement(tag);Object.assign(e,props||{});for(const k of kids)e.append(k);return e}
+async function api(ep,p={}){try{const r=await fetch('/api/'+ep+'?'+new URLSearchParams({...p,t:T}));return await r.json()}catch(e){return{error:String(e)}}}
+function show(t){const o=document.getElementById('out');o.hidden=false;o.textContent=t}
+async function act(ep,p){const r=await api(ep,p);if(r.error)show('Error: '+r.error);refresh()}
+async function cap(a){await act('capture',{action:a,iface:v('iface')})}
+async function tool(ep){
+  if(ep==='scan'&&!document.getElementById('perm').checked){show('Tick the permission box first.');return}
+  show('working...');const r=await api(ep,{target:v('tg'),ports:v('ports'),ok:'1'});show(r.text||r.error||'')}
+function tab(n){for(const i of[1,2]){document.getElementById('p'+i).hidden=i!==n;document.getElementById('t'+i).className=i===n?'on':''}}
+async function info(f){show('looking up '+f.sip+'...');const r=await api('enrich',{target:f.sip});show(r.text||r.error)}
+async function dec(f){show('decrypting flow '+f.id+'...');const r=await api('decrypt',{id:f.id});
+  show(r.error?'Error: '+r.error:'== client -> server ==\n'+r.client+'\n== server -> client ==\n'+r.server)}
+function kb(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB'}
+function det(key,title,cls){const d=h('details');d.open=open.has(key);d.ontoggle=()=>d.open?open.add(key):open.delete(key);
+  d.append(h('summary',{className:cls||''},title));return d}
+function draw(){
+  const only=document.getElementById('onlysus').checked,g={};
+  for(const f of data){if(only&&!f.sus)continue;const lab=f.label||f.sip;((g[f.app]??={})[lab]??=[]).push(f)}
+  const root=document.getElementById('flows');root.replaceChildren();
+  const apps=Object.keys(g).sort((a,b)=>sum(g[b])-sum(g[a]));
+  function sum(o){return Object.values(o).flat().reduce((s,f)=>s+f.bytes,0)}
+  for(const app of apps){
+    const A=det('a:'+app,app.toUpperCase()+'  ·  '+kb(sum(g[app])));
+    for(const [lab,fl] of Object.entries(g[app])){
+      const bad=fl.some(f=>f.sus);
+      const H=det('h:'+app+lab,(bad?'⚠ ':'')+lab+'  ·  '+fl.length+' flows · '+kb(fl.reduce((s,f)=>s+f.bytes,0)),bad?'bad':'');
+      for(const f of fl){
+        const r=h('div',{className:'row'},h('span',{className:'mono'},'#'+f.id+' '+f.client+' → '+f.server),
+          h('span',{className:'mut'},f.packets+' pkts · '+kb(f.bytes)+(f.http?' · '+f.http:'')+(f.banner?' · '+f.banner:'')));
+        if(!f.priv){const b=h('button',{},'Info');b.onclick=()=>info(f);r.append(b)}
+        if(f.app==='tls'){const b=h('button',{},'Decrypt');b.onclick=()=>dec(f);r.append(b)}
+        if(f.sus)r.append(h('span',{className:'bad'},f.sus));
+        H.append(r)}
+      A.append(H)}
+    root.append(A)}
+  if(!apps.length)root.append(h('p',{className:'mut'},'No flows yet - start a capture (needs root) or load a .pcap.'))}
+async function refresh(){
+  const s=await api('status');
+  if(s.error){document.getElementById('err').textContent=s.error;return}
+  document.getElementById('st').textContent=(s.capturing?'● capturing · ':'idle · ')+s.flows+' flows · '+s.packets+' packets'+(s.keylog?' · keylog set':'');
+  document.getElementById('err').textContent=s.error||'';
+  const k=s.flows+':'+s.packets;if(k===sig)return;sig=k;
+  const f=await api('flows');if(Array.isArray(f)){data=f;draw()}}
+refresh();setInterval(refresh,2000);
+</script></body></html>
